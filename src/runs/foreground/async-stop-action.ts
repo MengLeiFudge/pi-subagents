@@ -3,6 +3,7 @@ import * as path from "node:path";
 import type { AgentToolResult } from "@earendil-works/pi-agent-core";
 import { writeAtomicJson } from "../../shared/atomic-json.ts";
 import { DIRS, type AsyncStatus, type Details, type SubagentState } from "../../shared/types.ts";
+import { stopFailedReservation } from "../background/active-async-capacity.ts";
 import { updateActiveRunIndex } from "../background/active-run-index.ts";
 import { deliverStopRequest, stopInboxClosedPath } from "../background/control-channel.ts";
 import { readProcessTerminal } from "../background/process-terminal.ts";
@@ -168,6 +169,16 @@ export function stopAsyncRun(
 			isError: true,
 			details: { mode: "management", results: [] },
 		};
+	}
+	if (status?.state === "failed" && childId === undefined && status.runId === target.asyncId && state.currentSessionId && status.sessionId === state.currentSessionId) {
+		let failure: string | undefined;
+		try {
+			failure = stopFailedReservation(state.currentSessionId, target.asyncId, target.asyncDir, new Set(state.workflowControllers?.keys()));
+		} catch (error) {
+			failure = error instanceof Error ? error.message : String(error);
+		}
+		const text = failure ? `Cannot clear failed run ${target.asyncId}: ${failure}` : `Cleared failed run ${target.asyncId} from active capacity.`;
+		return { content: [{ type: "text", text }], isError: Boolean(failure), details: { mode: "management", results: [] } };
 	}
 	const pausedWholeRun = status?.state === "paused" && childId === undefined;
 	if (!status || (status.state !== "running" && status.state !== "queued" && !pausedWholeRun)) {

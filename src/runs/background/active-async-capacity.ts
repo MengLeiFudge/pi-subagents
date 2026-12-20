@@ -42,6 +42,7 @@ export interface ActiveAsyncCapacityHandle {
 }
 
 interface CapacityOptions {
+	explicitStop?: boolean;
 	rootDir?: string;
 	now?: () => number;
 	token?: () => string;
@@ -272,7 +273,7 @@ function abandonedRunnerReleaseVerdict(status: AsyncStatus, proofState: string, 
 	if (typeof lastActivityAt !== "number" || !Number.isFinite(lastActivityAt)) return { state: "retained", reason: `${proofReason}; last activity timestamp is missing or invalid` };
 	const now = options.now?.() ?? Date.now();
 	const lastActivityAgeMs = Math.max(0, now - lastActivityAt);
-	if (lastActivityAgeMs <= thresholdMs) return { state: "retained", reason: `${proofReason}; last activity age ${lastActivityAgeMs}ms has not exceeded abandoned-timeout ${thresholdMs}ms` };
+	if (!options.explicitStop && lastActivityAgeMs <= thresholdMs) return { state: "retained", reason: `${proofReason}; last activity age ${lastActivityAgeMs}ms has not exceeded abandoned-timeout ${thresholdMs}ms` };
 	const evidence: AbandonedRunnerEvidence = {
 		releasedBy: "abandoned-timeout",
 		processProof: "unknown",
@@ -306,7 +307,7 @@ function abandonedWorkflowReleaseVerdict(owner: ActiveAsyncCapacityOwner, status
 	if (!status.steps) return { state: "retained", reason: proofReason };
 	if (typeof status.endedAt !== "number" || !Number.isFinite(status.endedAt)) return { state: "retained", reason: `${proofReason}; workflow end timestamp is missing or invalid` };
 	const workflowEndedAgeMs = (options.now?.() ?? Date.now()) - status.endedAt;
-	if (workflowEndedAgeMs <= thresholdMs) return { state: "retained", reason: `${proofReason}; workflow ended ${workflowEndedAgeMs}ms ago, within abandoned-timeout ${thresholdMs}ms` };
+	if (!options.explicitStop && workflowEndedAgeMs <= thresholdMs) return { state: "retained", reason: `${proofReason}; workflow ended ${workflowEndedAgeMs}ms ago, within abandoned-timeout ${thresholdMs}ms` };
 	const abandonedChildren: AbandonedWorkflowEvidence["abandonedChildren"] = [];
 	for (const step of status.steps) {
 		const child = readWorkflowChildEvidence(owner.asyncDir, step);
@@ -377,6 +378,17 @@ export function inspectActiveAsyncCapacityOwner(
 		}
 	}
 	return { relation: "none", release: { state: "not-owned", reason: "no active-capacity slot records this run" } };
+}
+
+/** An explicit stop targets one reservation. Normal admission still uses the configured grace period. */
+export function stopFailedReservation(sessionId: string, runId: string, asyncDir: string, liveWorkflowRunIds: ReadonlySet<string>): string | undefined {
+	const check = inspectActiveAsyncCapacityOwner({ sessionId, runId }, { explicitStop: true, liveWorkflowRunIds });
+	const { owner, slotDir: dir, release } = check;
+	if (!owner || !dir || check.relation !== "current" || owner.runId !== runId || owner.ownerSessionId !== sessionId
+		|| owner.ownerSessionKey !== activeAsyncCapacitySessionKey(sessionId) || path.basename(dir) !== `slot-${owner.slot}`
+		|| path.resolve(owner.asyncDir) !== path.resolve(asyncDir)) return "No matching reservation in this session.";
+	if (release.state !== "releasable") return release.reason;
+	return removeOwnedSlot(dir, owner, {}) ? undefined : "Reservation changed during stop.";
 }
 
 export function reconcileActiveAsyncCapacity(
