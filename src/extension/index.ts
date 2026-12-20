@@ -479,6 +479,16 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		widgetEnabled: asyncWidgetEnabled,
 		widgetCollapsed: asyncWidgetCollapsed,
 		widgetLayout: asyncWidgetLayout,
+		onChildrenSettled: (job, children) => {
+			if (!job.sessionId || !resultDeliveryOwnership.owns(job.sessionId, job.completionOwnerId) || parentWake.isHeld()) return;
+			const rows = children.map(({ id, status, runId }) => `${id}: ${status}${runId ? ` (${runId})` : ""}`);
+			parentWake.sendMessage({
+				customType: "subagent-partial-completion",
+				content: `后台任务 ${job.asyncId} 仍在进行。已结束的子任务：${rows.join("，")}。请立即核对这些子任务的结果和实际差异，先复核可独立处理的部分，避开仍在写入的文件。整批结束时会另行汇总。`,
+				details: { runId: job.asyncId, children },
+				display: false,
+			}, { triggerTurn: true, deliverAs: "steer" });
+		},
 		onJobTerminal: (job) => {
 			holdOwedResult(job);
 			refreshResultDelivery();

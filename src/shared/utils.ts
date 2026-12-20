@@ -162,14 +162,8 @@ export function readStatus(asyncDir: string): AsyncStatus | null {
 		});
 	}
 
-	const cached = statusCache.get(statusPath);
-	if (
-		cached
-		&& cached.mtime === stat.mtimeMs
-		&& cached.ctime === stat.ctimeMs
-		&& cached.size === stat.size
-		&& cached.ino === stat.ino
-	) {
+	const cached = matchingStatus(statusPath, stat);
+	if (cached) {
 		statusCache.delete(statusPath);
 		statusCache.set(statusPath, cached);
 		return cached.status;
@@ -188,6 +182,31 @@ export function readStatus(asyncDir: string): AsyncStatus | null {
 		});
 	}
 
+	return cacheStatus(statusPath, stat, content);
+}
+
+function matchingStatus(statusPath: string, stat: fs.Stats) {
+	const cached = statusCache.get(statusPath);
+	return cached && cached.mtime === stat.mtimeMs && cached.ctime === stat.ctimeMs && cached.size === stat.size && cached.ino === stat.ino ? cached : undefined;
+}
+
+/** Read changed snapshots off the UI thread. Reconciliation rechecks identity before consuming the cache. */
+export async function prefetchStatus(asyncDir: string): Promise<void> {
+	const statusPath = path.join(asyncDir, "status.json");
+	try {
+		const stat = await fs.promises.stat(statusPath);
+		if (matchingStatus(statusPath, stat)) return;
+		const content = await fs.promises.readFile(statusPath, "utf8");
+		const after = await fs.promises.stat(statusPath);
+		if (stat.ino === after.ino && stat.mtimeMs === after.mtimeMs && stat.ctimeMs === after.ctimeMs && stat.size === after.size) {
+			cacheStatus(statusPath, stat, content);
+		}
+	} catch {
+		// The authoritative read below the watcher reports missing, inaccessible or malformed snapshots.
+	}
+}
+
+function cacheStatus(statusPath: string, stat: fs.Stats, content: string): AsyncStatus {
 	let status: AsyncStatus;
 	try {
 		status = JSON.parse(content) as AsyncStatus;

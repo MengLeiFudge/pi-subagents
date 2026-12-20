@@ -456,7 +456,7 @@ function rememberParentModel(state: { currentSessionId?: string | null; lastPare
 
 interface ExecutorDeps {
 	pi: ExtensionAPI;
-	parentWake?: Pick<ExtensionAPI, "sendMessage">;
+	parentWake?: Pick<ExtensionAPI, "sendMessage"> & { isHeld?(): boolean };
 	state: SubagentState;
 	config: ExtensionConfig;
 	asyncByDefault: boolean;
@@ -6530,17 +6530,22 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									workflowRunning: notification.workflowRunning,
 								});
 								try {
-									const triggerTurn = incrementalChildCompletionTriggersTurn(notification, requestParams.scheduleOrigin);
+									const peersRunning = status.steps?.some((step) => step.workflowKey !== notification.childKey && (step.status === "running" || step.status === "pending")) ?? false;
+									const triggerTurn = !notification.result.reused && incrementalChildCompletionTriggersTurn(notification, requestParams.scheduleOrigin, peersRunning);
+									const reviewNow = triggerTurn && peersRunning && notification.outcome === "completed";
+									const action = reviewNow
+										? "Review this child's result and actual changes now. Avoid files still being edited by other children. Wait for the workflow summary before final delivery."
+										: COMPLETION_ACTION;
 									const content = formatIncrementalChildCompletion(notification);
 									(deps.parentWake ?? deps.pi).sendMessage(
 										{
 											customType: "subagent-incremental-child-notify",
-											content: triggerTurn ? `${content}\n\nParent action: ${COMPLETION_ACTION}` : content,
+											content: triggerTurn && !deps.parentWake?.isHeld?.() ? `${content}\n\nParent action: ${action}` : content,
 											display: notification.outcome !== "completed",
 											// Render-only: Pi does not send details to the model.
 											details: { childKey: notification.childKey, outcome: notification.outcome },
 										},
-										{ triggerTurn },
+										{ triggerTurn, ...(reviewNow ? { deliverAs: "steer" as const } : {}) },
 									);
 								} catch (sendError) {
 									console.error(`Failed to send incremental child completion notification for '${notification.childKey}':`, sendError);

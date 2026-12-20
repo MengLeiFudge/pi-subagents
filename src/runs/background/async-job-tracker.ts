@@ -19,7 +19,7 @@ import {
 	SUBAGENT_STEERING_NOTICE_EVENT,
 	WIDGET_ANIMATION_INTERVAL_MS,
 } from "../../shared/types.ts";
-import { isStatusAccessError, readStatus, resolveWatchPath } from "../../shared/utils.ts";
+import { isStatusAccessError, prefetchStatus, readStatus, resolveWatchPath } from "../../shared/utils.ts";
 import { normalizeParallelGroups } from "./parallel-groups.ts";
 import { reconcileAsyncRun, reconcileNestedAsyncDescendants } from "./stale-run-reconciler.ts";
 import { findNestedRouteForRootId, hasLiveNestedDescendants, retainNestedLookupRoute, updateAsyncJobNestedProjection } from "../shared/nested-events.ts";
@@ -35,6 +35,7 @@ import { withCachedUiContext } from "../../shared/extension-context.ts";
 import { OWNING_SESSION_COMPLETION_OWNER } from "../../shared/completion-owner.ts";
 import type { ResultDeliveryOwnership } from "./result-delivery-ownership.ts";
 import { ownerSessionIds } from "../shared/run-ownership.ts";
+import { asyncStatusChildIdentity } from "../shared/child-identity.ts";
 
 interface AsyncJobTrackerOptions {
 	completionRetentionMs?: number;
@@ -46,6 +47,7 @@ interface AsyncJobTrackerOptions {
 	widgetLayout?: AsyncWidgetLayout;
 	platform?: NodeJS.Platform;
 	onJobTerminal?: (job: AsyncJobState) => void;
+	onChildrenSettled?: (job: AsyncJobState, children: { id: string; status: string; runId?: string }[]) => void;
 	onJobCleanup?: (asyncId: string) => void;
 	/** Lets a run whose launching Pi exited hold its publication in the session that owns it. */
 	deliveryOwnerId?: ResultDeliveryOwnership["deliveryOwnerId"];
@@ -63,7 +65,7 @@ const MAX_CONTROL_EVENT_LINE_BYTES = 1024 * 1024;
 const CONTROL_EVENT_SCAN_WINDOW_BYTES = 2 * 1024 * 1024;
 const MAX_RECENT_FLEET_JOBS = 20;
 const DEFAULT_LIVENESS_INTERVAL_MS = 5000;
-const EVENT_REFRESH_DEBOUNCE_MS = 25;
+const EVENT_REFRESH_DEBOUNCE_MS = 16;
 const WATCH_ATTACHMENT_RETRY_MS = 100;
 /** A native supervisor request is already its own parent turn; its attention notice only escalates an unanswered one. */
 const SUPERVISOR_NOTICE_GRACE_MS = 60_000;
@@ -114,7 +116,6 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 	const supervisorNoticeTimers = new Map<string, { asyncId: string; timer: ReturnType<typeof setTimeout> }>();
 	let rootWatcher: fs.FSWatcher | undefined;
 	let nextLivenessAt = Date.now() + livenessIntervalMs;
-	let nextWidgetAnimationAt = Date.now() + WIDGET_ANIMATION_INTERVAL_MS;
 	const watch = options.watch ?? fs.watch;
 	const useNativeWatcher = () => shouldUseNativeFsWatch("async-job-tracker", options.platform);
 	const withLastUiContext = <T>(run: (ctx: ExtensionContext) => T): T | undefined => {
@@ -407,11 +408,11 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 				if (bytesRead <= 0) break;
 				const chunk = bytesRead === buffer.length ? buffer : buffer.subarray(0, bytesRead);
 				let lineStart = 0;
-				for (let index = 0; index < chunk.length; index++) {
-					if (chunk[index] !== 0x0a) continue;
+				for (let index = chunk.indexOf(0x0a); index >= 0; index = chunk.indexOf(0x0a, index + 1)) {
 					appendLineSegment(chunk.subarray(lineStart, index));
 					if (!skippingOversizedLine && lineBytes > 0) {
-						handleLine(Buffer.concat(lineParts, lineBytes).toString("utf-8"));
+						const line = lineParts.length === 1 ? lineParts[0]! : Buffer.concat(lineParts, lineBytes);
+						if (line.includes("subagent.") || line.includes("\\u")) handleLine(line.toString("utf-8"));
 					}
 					lineParts = [];
 					lineBytes = 0;
@@ -453,6 +454,38 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 		state.asyncJobs.delete(asyncId);
 		state.fleetJobs?.delete(asyncId);
 		options.onJobCleanup?.(asyncId);
+	};
+
+	// The last child is covered by the normal result notice. Restoring an existing run
+	// seeds its settled rows without replaying them into a different parent turn.
+	const notified = new WeakMap<AsyncJobState, Set<string>>();
+	const notifyChildren = (job: AsyncJobState, restored = false) => {
+		if (!options.onChildrenSettled || job.parentWorkflowRunId || job.status !== "running" || !job.steps?.length) return;
+		// Script workflows deliver directly from onChildSettled, including the saved output reference.
+		if (job.mode !== "parallel" && !(job.mode === "chain" && job.activeParallelGroup)) return;
+		const seen = notified.get(job) ?? new Set<string>();
+		notified.set(job, seen);
+		const changes = [];
+		let unfinished = false;
+		for (const [index, step] of job.steps.entries()) {
+			if (step.status === "running" || step.status === "pending") {
+				unfinished = true;
+				continue;
+			}
+			if (step.reused || step.status === "paused") continue;
+			const id = asyncStatusChildIdentity({ childId: step.childId, workflowKey: step.workflowKey, runId: step.runId, agent: step.agent, status: step.status }, step.index ?? index);
+			const key = JSON.stringify([id, step.runId]);
+			if (!seen.has(key)) changes.push({ id, runId: step.runId, status: step.status, key });
+		}
+		if (!restored && unfinished && changes.length) {
+			try {
+				options.onChildrenSettled(job, changes.map(({ key, ...child }) => child));
+			} catch (error) {
+				console.error("Could not notify parent of settled children:", error);
+				return;
+			}
+		}
+		for (const child of changes) seen.add(child.key);
 	};
 
 	const refreshJob = (job: AsyncJobState): boolean => {
@@ -595,6 +628,7 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 					job.completedSteps = visibleSteps.filter((step) => step.status === "complete" || step.status === "completed").length;
 					if (status.state === "complete") job.completedSteps = visibleSteps.length;
 				}
+				if (status.runId === job.asyncId && status.sessionId === job.sessionId && !status.scheduleOrigin?.quiet) notifyChildren(job);
 				job.sessionDir = status.sessionDir ?? job.sessionDir;
 				job.outputFile = status.outputFile ?? job.outputFile;
 				job.totalTokens = status.totalTokens ?? job.totalTokens;
@@ -672,12 +706,15 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 		return widgetRenderKey(job, widgetExpanded) !== widgetStateBefore;
 	};
 
-	const scheduleJobRefresh = (asyncId: string, delayMs = EVENT_REFRESH_DEBOUNCE_MS) => {
+	const scheduleJobRefresh = (asyncId: string, delayMs = WIDGET_ANIMATION_INTERVAL_MS) => {
 		if (refreshTimers.has(asyncId)) return;
-		const timer = setTimeout(() => {
-			refreshTimers.delete(asyncId);
+		const timer = setTimeout(async () => {
 			const job = state.asyncJobs.get(asyncId);
-			if (job && refreshJob(job)) scheduleLastWidgetRerender();
+			if (job) await prefetchStatus(job.asyncDir);
+			// A session switch can dispose or replace a job during the read.
+			if (refreshTimers.get(asyncId) !== timer) return;
+			refreshTimers.delete(asyncId);
+			if (job && job === state.asyncJobs.get(asyncId) && refreshJob(job)) scheduleLastWidgetRerender();
 		}, delayMs);
 		timer.unref?.();
 		refreshTimers.set(asyncId, timer);
@@ -696,10 +733,10 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 					const rawFileName = file?.toString();
 					const fileName = rawFileName ?? path.basename(watchPath);
 					const nestedEventFile = nestedEventSink && (!rawFileName || rawFileName.endsWith(".json") || rawFileName.endsWith(".jsonl"));
-					if (fileName === "status.json" || fileName === "events.jsonl" || fileName === EXTERNAL_JOB_BRIDGE_REQUEST_DIR || fileName.endsWith(".json") || nestedEventFile) {
-						scheduleJobRefresh(job.asyncId);
+					if (!rawFileName || fileName === "status.json" || fileName === "events.jsonl" || fileName === EXTERNAL_JOB_BRIDGE_REQUEST_DIR || fileName.endsWith(".json") || nestedEventFile) {
+						scheduleJobRefresh(job.asyncId, fileName === "status.json" ? WIDGET_ANIMATION_INTERVAL_MS : EVENT_REFRESH_DEBOUNCE_MS);
 					}
-					if (watchPath !== job.asyncDir && !nestedEventSink) {
+					if (watchPath !== job.asyncDir && !nestedEventSink && watchPath !== path.join(job.asyncDir, EXTERNAL_JOB_BRIDGE_REQUEST_DIR)) {
 						watcher.close();
 						watched.watchers.delete(watchPath);
 						watchJob(job);
@@ -711,18 +748,23 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 			watcher.on("error", () => {
 				watcher.close();
 				watched.watchers.delete(watchPath);
-				if (watchPath.endsWith("status.json") || nestedEventSink) watchJob(job);
+				if (watchPath === job.asyncDir || watchPath.endsWith("status.json") || nestedEventSink) watchJob(job);
 			});
 			watcher.unref?.();
 			watched.watchers.set(watchPath, watcher);
 			return true;
 		};
+		const windows = (options.platform ?? process.platform) === "win32";
+		const hadDirectoryWatcher = windows && watched.watchers.has(job.asyncDir);
 		watchPath(job.asyncDir);
 		const statusPath = path.join(job.asyncDir, "status.json");
-		const hadStatusWatcher = watched.watchers.has(statusPath);
-		const statusWatched = watchPath(statusPath);
+		const hadStatusWatcher = watched.watchers.has(statusPath) || hadDirectoryWatcher;
+		// Windows directory notifications cover atomic replacement as well as writes.
+		// Reopening two per-file watchers on every progress event blocks the UI thread.
+		const directoryOnly = windows && watched.watchers.has(job.asyncDir);
+		const statusWatched = directoryOnly || watchPath(statusPath);
 		if (statusWatched && !hadStatusWatcher) scheduleJobRefresh(job.asyncId);
-		watchPath(path.join(job.asyncDir, "events.jsonl"));
+		if (!directoryOnly) watchPath(path.join(job.asyncDir, "events.jsonl"));
 		watchPath(path.join(job.asyncDir, EXTERNAL_JOB_BRIDGE_REQUEST_DIR));
 		if (job.nestedRoute) watchPath(job.nestedRoute.eventSink);
 		if (!statusWatched && active && !watched.retryTimer) {
@@ -788,15 +830,14 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 						continue;
 					}
 					watchJob(job);
-					if (refreshJob(job)) widgetChanged = true;
+					scheduleJobRefresh(job.asyncId, 0);
 				}
 				if (widgetChanged) rerenderLastWidget();
 			}
-			if (runningJobIds.size > 0 && now >= nextWidgetAnimationAt) {
-				nextWidgetAnimationAt = now + WIDGET_ANIMATION_INTERVAL_MS;
+			if (runningJobIds.size > 0 && state.lastUiContext?.mode === "tui") {
 				requestLastWidgetRender();
 			}
-		}, Math.min(WIDGET_ANIMATION_INTERVAL_MS, livenessIntervalMs));
+		}, Math.min(state.lastUiContext?.mode === "tui" && options.widgetEnabled !== false ? WIDGET_ANIMATION_INTERVAL_MS : 1000, livenessIntervalMs));
 		state.poller.unref?.();
 	};
 
@@ -939,6 +980,7 @@ export function createAsyncJobTracker(pi: Pick<ExtensionAPI, "events">, state: S
 		}
 		for (const run of runs) {
 			const job = summaryToJob(run);
+			notifyChildren(job, true);
 			state.asyncJobs.set(run.id, job);
 			if (job.status === "running") runningJobIds.add(job.asyncId);
 			rememberFleetJob(state, job);

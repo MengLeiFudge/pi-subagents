@@ -404,17 +404,13 @@ export function scheduledCompletionTriggersTurn(origin: ScheduleOrigin | undefin
 	return !(origin?.quiet === true && outcome === "completed");
 }
 
-/**
- * Child settlement is useful context, but an ordinary successful child does not
- * establish the workflow's dependency barrier while its workflow is running.
- * Keep actionable outcomes waking the parent, and preserve a terminal child as
- * the barrier for hosts that do not emit a separate workflow completion wake.
- */
+/** Review an independent result while peers work. The final workflow notice covers the last success. */
 export function incrementalChildCompletionTriggersTurn(
 	child: Pick<IncrementalChildCompletion, "outcome" | "workflowRunning">,
 	origin: ScheduleOrigin | undefined,
+	peersRunning = false,
 ): boolean {
-	if (child.workflowRunning && child.outcome === "completed") return false;
+	if (child.workflowRunning && child.outcome === "completed" && !peersRunning) return false;
 	return scheduledCompletionTriggersTurn(origin, child.outcome);
 }
 

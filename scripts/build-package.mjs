@@ -38,7 +38,7 @@ for (const relativePath of [
 fs.rmSync(output, { recursive: true, force: true });
 const tsc = path.join(root, "node_modules", "typescript", "bin", "tsc");
 if (!fs.existsSync(tsc)) throw new Error("Missing TypeScript compiler; run npm install first");
-execFileSync(process.execPath, [tsc, "-p", path.join(root, "tsconfig.build.json")], { cwd: root, stdio: "inherit" });
+execFileSync(process.execPath, [tsc, "-p", path.join(root, "tsconfig.build.json")], { cwd: root, stdio: "inherit", windowsHide: true });
 
 const runnerBootstrap = fs.readFileSync(path.join(output, "src/runs/background/subagent-runner-bootstrap.js"), "utf8");
 if (!runnerBootstrap.includes('import("./subagent-runner.js")')) {
