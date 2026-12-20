@@ -131,7 +131,7 @@ import { getInspectorPlugins } from "../../inspectors/plugins.ts";
 import { handleHerdrProjectPaneAction, HERDR_PROJECT_PANE_ACTIONS } from "../../inspectors/herdr/project-panes.ts";
 import { previewSimpleWorkflowRun, runWorkflowScript, validateWorkflowScript, WorkflowScriptError, type WorkflowChildSettledNotification, type WorkflowLanePlan, type WorkflowReceiptResumeReference, type WorkflowScriptChildResult, type WorkflowScriptTraceEntry, type WorkflowSteerOptions, type WorkflowSteerResult } from "../../workflows/scripted-workflow.ts";
 import { formatIncrementalChildCompletion, incrementalChildCompletionTriggersTurn } from "../background/notify.ts";
-import { COMPLETION_ACTION, STATUS_ACTION } from "../../shared/parent-wake.ts";
+import { STATUS_ACTION } from "../../shared/parent-wake.ts";
 import { appendWorkflowChildJournal, claimedWorkflowRunRefusal, findWorkflowReuseSource, matchWorkflowReuse, readNamedWorkflowReuseSource, WORKFLOW_RUNTIME_REPLACED_STOP_NOTICE, workflowChildFingerprint, workflowScriptDigest, workflowStopCause } from "../../workflows/workflow-reuse.ts";
 import { claimWorkflowResume, recordWorkflowResumeRefusal, releaseWorkflowResumeClaim, resumedRunStarted } from "../../workflows/workflow-resume-claim.ts";
 import { manualWorkflowResumeRefusalText, prepareWorkflowResume, workflowResumeRefusal, workflowResumeTargetId, type PreparedWorkflowResume, type WorkflowResumeRefusalReason } from "../../workflows/workflow-resume.ts";
@@ -456,7 +456,7 @@ function rememberParentModel(state: { currentSessionId?: string | null; lastPare
 
 interface ExecutorDeps {
 	pi: ExtensionAPI;
-	parentWake?: Pick<ExtensionAPI, "sendMessage"> & { isHeld?(): boolean };
+	parentWake?: Pick<ExtensionAPI, "sendMessage">;
 	state: SubagentState;
 	config: ExtensionConfig;
 	asyncByDefault: boolean;
@@ -6530,22 +6530,17 @@ export function createSubagentExecutor(deps: ExecutorDeps): {
 									workflowRunning: notification.workflowRunning,
 								});
 								try {
-									const peersRunning = status.steps?.some((step) => step.workflowKey !== notification.childKey && (step.status === "running" || step.status === "pending")) ?? false;
-									const triggerTurn = !notification.result.reused && incrementalChildCompletionTriggersTurn(notification, requestParams.scheduleOrigin, peersRunning);
-									const reviewNow = triggerTurn && peersRunning && notification.outcome === "completed";
-									const action = reviewNow
-										? "Review this child's result and actual changes now. Avoid files still being edited by other children. Wait for the workflow summary before final delivery."
-										: COMPLETION_ACTION;
+									const triggerTurn = incrementalChildCompletionTriggersTurn(notification, requestParams.scheduleOrigin);
 									const content = formatIncrementalChildCompletion(notification);
 									(deps.parentWake ?? deps.pi).sendMessage(
 										{
 											customType: "subagent-incremental-child-notify",
-											content: triggerTurn && !deps.parentWake?.isHeld?.() ? `${content}\n\nParent action: ${action}` : content,
+											content,
 											display: notification.outcome !== "completed",
 											// Render-only: Pi does not send details to the model.
 											details: { childKey: notification.childKey, outcome: notification.outcome },
 										},
-										{ triggerTurn, ...(reviewNow ? { deliverAs: "steer" as const } : {}) },
+										{ triggerTurn },
 									);
 								} catch (sendError) {
 									console.error(`Failed to send incremental child completion notification for '${notification.childKey}':`, sendError);

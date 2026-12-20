@@ -404,13 +404,11 @@ export function scheduledCompletionTriggersTurn(origin: ScheduleOrigin | undefin
 	return !(origin?.quiet === true && outcome === "completed");
 }
 
-/** Review an independent result while peers work. The final workflow notice covers the last success. */
+/** Notify the parent as each child settles, preserving quiet schedules. */
 export function incrementalChildCompletionTriggersTurn(
 	child: Pick<IncrementalChildCompletion, "outcome" | "workflowRunning">,
 	origin: ScheduleOrigin | undefined,
-	peersRunning = false,
 ): boolean {
-	if (child.workflowRunning && child.outcome === "completed" && !peersRunning) return false;
 	return scheduledCompletionTriggersTurn(origin, child.outcome);
 }
 

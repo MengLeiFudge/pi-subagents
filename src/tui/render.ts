@@ -201,8 +201,6 @@ function wrapPlainText(text: string, maxWidth: number): string[] {
 
 const RUNNING_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const STATIC_RUNNING_GLYPH = "●";
-// One cell at layout time. Only generated animated glyphs carry the variation selector.
-const WIDGET_SPINNER = "⠋\uFE0E";
 
 type ProgressSeedSource = Partial<Pick<AgentProgress, "index" | "toolCount" | "tokens" | "durationMs" | "lastActivityAt" | "currentToolStartedAt" | "turnCount">>;
 
@@ -217,13 +215,12 @@ function runningSeed(...values: Array<number | undefined>): number | undefined {
 
 function runningGlyph(seed?: number): string {
 	if (seed === undefined) return STATIC_RUNNING_GLYPH;
-	if (seed === -1) return WIDGET_SPINNER;
 	return RUNNING_FRAMES[Math.abs(seed) % RUNNING_FRAMES.length]!;
 }
 
 function animatedSeed(seed: number | undefined, frame: number | undefined): number | undefined {
 	if (frame === undefined) return seed;
-	return frame;
+	return (seed ?? 0) + frame;
 }
 
 function progressRunningSeed(progress: ProgressSeedSource | undefined): number | undefined {
@@ -958,7 +955,7 @@ function semanticResultPresentation(input: {
 	thinking?: ThinkingLevel;
 }): ResultPresentation {
 	if (input.running) {
-		const glyph = input.frame !== undefined ? runningGlyph(input.frame) : runningGlyph(input.seed);
+		const glyph = input.frame !== undefined ? runningGlyph((input.seed ?? 0) + input.frame) : runningGlyph(input.seed);
 		return { glyph, label: "running", tone: "accent", ...(input.thinking ? { thinking: input.thinking } : {}) };
 	}
 	if (input.detached) return { glyph: "■", label: "detached", tone: "warning" };
@@ -3030,14 +3027,6 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 		const container = new Container();
 		let cachedRenderWidth: number | undefined;
 		let cachedFrame: number | undefined;
-		let template: string[] = [];
-		let layoutSecond = -1;
-		const animate = (tick: number) => {
-			cachedFrame = tick;
-			const glyph = runningGlyph(tick);
-			cachedLines = template.map((line) => line.replaceAll(WIDGET_SPINNER, glyph));
-			return cachedLines;
-		};
 		let cachedExpanded: boolean | undefined;
 		let cachedLines: string[] | undefined;
 		let cachedCoverage = "[]";
@@ -3074,14 +3063,9 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 		});
 		container.render = (renderWidth: number): string[] => {
 			const now = Date.now();
-			const tick = Math.floor(now / WIDGET_ANIMATION_INTERVAL_MS);
-			const expanded = ui.getToolsExpanded?.() ?? false;
-			// Job and coverage changes invalidate cachedLines. Animation alone needs no tree walk.
-			if (cachedLines && cachedRenderWidth === renderWidth && cachedExpanded === expanded && layoutSecond === Math.floor(now / 1000)) {
-				return tick === cachedFrame ? cachedLines : animate(tick);
-			}
-			const frame = -1;
+			const frame = Math.floor(now / WIDGET_ANIMATION_INTERVAL_MS);
 			trackSubagentsRound(ui, jobs, now);
+			const expanded = ui.getToolsExpanded?.() ?? false;
 			const coverage = inlineWorkflowCoverage.get(ui);
 			const covered = new Set<string>();
 			if (coverage?.size) {
@@ -3101,6 +3085,7 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 				}
 			}
 			const coverageKey = JSON.stringify([...covered]);
+			if (cachedLines && cachedRenderWidth === renderWidth && cachedFrame === frame && cachedExpanded === expanded && cachedCoverage === coverageKey) return cachedLines;
 			if (cachedCoverage !== coverageKey) resetWidgetLayoutSession();
 			cachedCoverage = coverageKey;
 			const width = Math.max(0, renderWidth - 2);
@@ -3112,14 +3097,14 @@ function buildWidgetComponent(jobs: AsyncJobState[], ui: ExtensionContext["ui"],
 					? compactSingleWidgetLines(roots[0]!, theme, width, frame, projectionFor(roots[0]!))
 					: buildWidgetLinesWithProjection(roots, theme, width, false, frame, projectionFor);
 			cachedRenderWidth = renderWidth;
-			layoutSecond = Math.floor(now / 1000);
+			cachedFrame = frame;
 			cachedExpanded = expanded;
 			const elapsedSuffix = roundElapsedSuffix(ui, now);
-			template = (collapsed
+			cachedLines = (collapsed
 				? buildSingleLineWidgetLines(jobs, theme, width, frame, elapsedSuffix)
 				: fitAdaptiveWidgetLines(roots, buildLines, theme, width, expanded, frame, projectionFor, layout, elapsedSuffix)
 			).map((line) => paddedWidgetLine(line, renderWidth));
-			return animate(tick);
+			return cachedLines;
 		};
 		return component;
 	};
