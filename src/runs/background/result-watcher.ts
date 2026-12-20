@@ -226,7 +226,7 @@ export function createResultWatcher(
 	primeExistingResults: (options?: { triggerTurn?: boolean }) => void;
 	deliverPendingResults: () => Promise<void>;
 	hasPendingResults: () => boolean;
-	refreshResultDelivery: () => void;
+	refreshResultDelivery: (runId?: string) => void;
 	stopResultWatcher: () => void;
 } {
 	const fsApi = deps.fs ?? fs;
@@ -891,5 +891,13 @@ export function createResultWatcher(
 		identityCache.clear();
 	};
 
-	return { startResultWatcher, transitionResultDelivery, primeExistingResults, deliverPendingResults, hasPendingResults, stopResultWatcher, refreshResultDelivery: () => { primeExistingResults(); startDemandPolling(); } };
+	const refreshResultDelivery = (runId?: string) => {
+		if (!deliveryActive) return;
+		// The coalescer checks ownership and pending publications for this run.
+		if (typeof runId === "string" && /^[\w-]+$/.test(runId)) scheduleResult(`${runId}.json`, true);
+		else primeExistingResults();
+		startDemandPolling();
+	};
+
+	return { startResultWatcher, transitionResultDelivery, primeExistingResults, deliverPendingResults, hasPendingResults, stopResultWatcher, refreshResultDelivery };
 }

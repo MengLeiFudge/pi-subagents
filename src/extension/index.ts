@@ -398,7 +398,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		resolveCapabilityCeiling: (sessionId) => resolveCurrentSubagentCapabilityCeiling(sessionId),
 		reportWarning: (message, key) => reportSessionWarning(state, message, key),
 	});
-	let refreshResultDelivery = () => {};
+	let refreshResultDelivery: (runId?: string) => void = () => {};
 	let advertisedAgents: AgentConfig[] = [];
 	let advertisedContext: Pick<ExtensionContext, "cwd" | "model"> & { projectTrusted?: boolean } | undefined;
 	let advertisementGeneration = 0;
@@ -481,7 +481,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		widgetLayout: asyncWidgetLayout,
 		onJobTerminal: (job) => {
 			holdOwedResult(job);
-			refreshResultDelivery();
+			refreshResultDelivery(job.asyncId);
 		},
 		onJobCleanup: (asyncId) => deliveredRunIds.delete(asyncId),
 		deliveryOwnerId: resultDeliveryOwnership.deliveryOwnerId,
@@ -576,7 +576,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		},
 		activateSupervisorTransport: () => supervisorChannel.activateTransport(),
 		findPendingAsks: (target) => supervisorChannel.findPendingAsks(target),
-		refreshResultDelivery: () => refreshResultDelivery(),
+		refreshResultDelivery: (runId) => refreshResultDelivery(runId),
 		trackRetainedNestedRoute: undefined,
 	};
 	let executor: SubagentExecutor | undefined;
@@ -884,7 +884,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 	const asyncStartedHandler = (payload: unknown) => {
 		handleStarted(payload);
 		supervisorChannel.activateTransport();
-		refreshResultDelivery();
+		refreshResultDelivery((payload as { id?: string } | null)?.id);
 		fleetStatus?.refresh();
 	};
 	const asyncCompleteHandler = (payload: unknown) => {
@@ -894,7 +894,7 @@ export default function registerSubagentExtension(pi: ExtensionAPI): void {
 		const job = state.asyncJobs.get((payload as { id?: string } | null)?.id ?? "");
 		if (job && job.status !== "queued" && job.status !== "running"
 			&& fs.existsSync(resultFilePath(DIRS.results, job.asyncId))) holdOwedResult(job);
-		refreshResultDelivery();
+		refreshResultDelivery(job?.asyncId);
 		refreshActiveAsyncCapacity();
 		scheduledRunManager.handleAsyncCompletion(payload);
 		fleetStatus?.refresh();
