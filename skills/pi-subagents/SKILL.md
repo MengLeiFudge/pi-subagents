@@ -113,11 +113,17 @@ number.
   active.
 - Children do not spawn subagents unless the parent delegated fanout and their
   resolved `tools` include `subagent`.
-- A failed workflow, launch, prompt runtime, extension load, or child tool
-  setup blocks the lane. Stop, report the exact failure and run/worktree state,
-  verify a clean worktree or capture the partial diff, then retry the same way
-  once. Switching to `interactive_shell`, `pi -ne`, or another CLI needs owner
-  approval.
+- Infrastructure failures (launch, prompt runtime, extension load, or child tool
+  setup) block the lane: stop, report the exact failure and run/worktree state,
+  preserve any partial diff, and do not switch to `interactive_shell`, `pi -ne`,
+  or another CLI without owner approval.
+- A child or workflow timeout or early stop is NOT an infrastructure failure and
+  must NOT cause the parent to abandon the task. The parent must immediately
+  inspect the child's existing diff/artifacts and either take over directly to
+  finish or resume/re-dispatch the remaining scope.
+- A child's completion report never closes the task on its own. The parent must
+  inspect the actual diff and verification evidence and approve before closing
+  out; if defects remain, resume the child for rework or fix directly.
 - Do not pass a hard `toolBudget` or tight `usageBudget` to mutation-capable workers. The default tool budget blocks read/search tools rather than mutation tools. If interrupted after a tool call starts, checkpoint after the current tool returns with changed files, build/test state, and commit or PR state.
 - Route workers and scouts to a fast capable tier, serious reviews to a strong
   tier, and top reasoning only to bounded read-only critique. Exact model names

@@ -61,8 +61,7 @@ yield; completion wakes the parent.
 5. Re-run affected validation and review only the changed blast radius.
 6. Stop when no blocker or fix worth doing now remains, an unapproved product, scope, or architecture decision appears, or the round cap is reached (default 3). Do not loop for polish. Children never decide the loop outcome.
 
-An async writer's handoff is an intermediate state, not completion, unless the
-user asked for writer-only work.
+An async writer's handoff is an intermediate state, not completion: the parent must inspect the actual code diff and verification evidence and approve before closing the child task (rejecting defects back for rework or fixing directly).
 
 | Situation | Review shape |
 | --- | --- |
@@ -113,9 +112,12 @@ only final evidence to memory, a mission, a PR, or an approved docs path, then
 remove scratch reports from the worktree.
 
 Keep a worktree until its handoff is durable, no run owns it, and no later
-gate needs it. If a run stops or needs attention, preserve its worktree and
-artifacts, then resume that run or start one replacement lane from the
-handoff. Never start a second writer while worktree ownership is unclear.
+gate needs it. If a run times out or stops early, the parent must immediately
+inspect its existing worktree diff and artifacts and either take over directly
+to finish or resume/replace the remaining scope — never abandon the overall
+task on a child timeout. Only stop and report on infrastructure failures
+(launch, runtime, extension, or tool setup). Never start a second writer while
+worktree ownership is unclear.
 
 Before reporting done, check the board: every lane terminal or blocked with a
 named next action; one writer per worktree; required validation and fresh
