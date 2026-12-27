@@ -1,11 +1,11 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const output = path.join(root, "dist-pkg");
+const installed = path.join(root, "dist-pkg");
 const expectedRootModules = [
 	"install.mjs",
 	"runner-peer-preload.mjs",
@@ -35,10 +35,14 @@ for (const relativePath of [
 	if (!fs.existsSync(path.join(root, relativePath))) throw new Error(`Missing package input: ${relativePath}`);
 }
 
-fs.rmSync(output, { recursive: true, force: true });
+// Pi sessions launch runners directly from dist-pkg even while this build is running.
+const stagingRoot = path.join(root, "tmp");
+fs.mkdirSync(stagingRoot, { recursive: true });
+const output = fs.mkdtempSync(path.join(stagingRoot, "package-"));
+process.once("exit", () => fs.rmSync(output, { recursive: true, force: true }));
 const tsc = path.join(root, "node_modules", "typescript", "bin", "tsc");
 if (!fs.existsSync(tsc)) throw new Error("Missing TypeScript compiler; run npm install first");
-execFileSync(process.execPath, [tsc, "-p", path.join(root, "tsconfig.build.json")], { cwd: root, stdio: "inherit" });
+execFileSync(process.execPath, [tsc, "-p", path.join(root, "tsconfig.build.json"), "--outDir", output], { cwd: root, stdio: "inherit", windowsHide: true });
 
 const runnerBootstrap = fs.readFileSync(path.join(output, "src/runs/background/subagent-runner-bootstrap.js"), "utf8");
 if (!runnerBootstrap.includes('import("./subagent-runner.js")')) {
@@ -117,3 +121,20 @@ publishedPackage.pi = {
 	extensions: ["./bundle/index.js"],
 };
 fs.writeFileSync(path.join(output, "package.json"), `${JSON.stringify(publishedPackage, null, 2)}\n`);
+
+const preload = pathToFileURL(path.join(output, "runner-peer-preload.mjs")).href;
+execFileSync(process.execPath, ["--import", preload, "--eval", ""], { cwd: root, stdio: "inherit", windowsHide: true });
+
+// Install dependencies before entry points. Keep older hashed chunks available to
+// sessions that imported the previous bundle and may still load them lazily.
+const entries = new Set(["index.js", ...bundleEntries.map(({ out }) => path.join("bundle", `${out}.js`)), "package.json"]);
+const files = fs.readdirSync(output, { recursive: true, withFileTypes: true })
+	.filter(entry => entry.isFile())
+	.map(entry => path.relative(output, path.join(entry.parentPath, entry.name)));
+for (const file of [...files.filter(file => !entries.has(file)), ...entries]) {
+	const source = path.join(output, file);
+	const target = path.join(installed, file);
+	if (fs.existsSync(target) && fs.readFileSync(source).equals(fs.readFileSync(target))) continue;
+	fs.mkdirSync(path.dirname(target), { recursive: true });
+	fs.renameSync(source, target);
+}
