@@ -960,6 +960,8 @@ export default function registerSubagentNotify(
 			traceNotification("not_owned", result);
 			return Promise.resolve(false);
 		}
+		// Acknowledge the parallel receipt without waking the parent a second time.
+		if (result.mode === "workflow" && result.success === true && result.childrenNotified === true) return Promise.resolve(true);
 		if (result.intercomDelivered === true) {
 			traceNotification("intercom_delivered", result);
 			return Promise.resolve(true);

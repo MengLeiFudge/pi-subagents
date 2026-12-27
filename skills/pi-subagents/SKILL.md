@@ -23,7 +23,7 @@ does the work itself where that is cheaper.
 
 ```typescript
 subagent({ agent: "worker", task: "<brief>" })                    // one child; async by default
-subagent({ workflow: "parallel", args: { tasks: [{ agent, task, cwd?, model?, label? }] } })  // independent children
+subagent({ agent: "scout", task: "<another brief>", async: true }) // separate id, even while the worker runs
 subagent({ workflow: true })              // runs the one ```js workflow block in this same reply
 subagent({ workflow: "./lane.js", args }) // script file, path relative to the request cwd
 subagent({ action: "validate", workflow: "./lane.js" })          // check a script without launching
@@ -35,6 +35,8 @@ subagent({ action: "interrupt", id })         // pauses the child's current turn
 subagent({ action: "list" })  ·  subagent({ action: "models" })
 subagent({ action: "guide", options: { topic: "<section address>" } })
 ```
+
+Launch independent children separately and handle each completion as it arrives. Add, interrupt or stop one by its own run ID without waiting for siblings. Resume completed or paused children with the latest returned ID. Do not send an additional group summary.
 
 Launches are async by default. Set `async: false` only when the parent must
 block; final reviews and gates stay async. After launching, keep doing safe

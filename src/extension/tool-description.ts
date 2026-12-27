@@ -21,8 +21,9 @@ export const SUBAGENT_SAFETY_GUIDANCE = `SAFETY-CRITICAL SUBAGENT GUIDANCE:
 - One writer per cwd/worktree; isolate concurrent writers.
 - After a launch or runtime failure, stop and report it; never silently switch to interactive_shell, pi -ne or another CLI.`;
 
-const scriptCalls = "One child: {agent,task}. Independent parallel children: {workflow:\"parallel\",args:{tasks:[{agent,task,cwd?,model?},...]}}. Dependent multi-step work: exactly one top-level subagent workflow call with async:true; write one ```js workflow block in this reply, then call subagent({workflow:true}); children launch only inside it.";
-const structuredCalls = "One child: {agent,task}. Parallel: tasks:[{agent,task,cwd?,model?},...]. In order: chain:[{agent,task?,as?,cwd?,model?} or {parallel:[{agent,task,cwd?,model?},...]}]; step tasks can use {task}, {previous} and {outputs.name}. Use exactly one top-level subagent chain or tasks call with async:true.";
+const independentCalls = 'Launch each independent child with its own {agent,task,async:true} call. Add more while others run. Track each run id separately. Use {action:"steer",id,message} while live, interrupt to pause, stop to end permanently, and {action:"resume",id,message} for a completed or paused child. Keep the latest returned id.';
+const scriptCalls = independentCalls + " For dependent steps write one ```js workflow block in this reply, then call subagent({workflow:true}).";
+const structuredCalls = independentCalls + " For dependent steps use chain:[{agent,task?,as?,cwd?,model?} or {parallel:[{agent,task,cwd?,model?},...]}]. Step tasks can use {task}, {previous} and {outputs.name}.";
 
 const essentials = (on: FeatureText) => `${on("workflow-scripts", scriptCalls, structuredCalls)}
 Management: {action,id?,options:{...}}; fields not in this schema go in options.
@@ -64,8 +65,8 @@ const allEnabled = featureText(resolveDisabledFeatureSurface({}));
 
 export const DEFAULT_SUBAGENT_TOOL_DESCRIPTION = essentials(allEnabled);
 
-export const SUBAGENT_TOOL_PROMPT_SNIPPET = "Delegate focused work to child agents; compose multi-child work in one workflow call.";
-const STRUCTURED_SUBAGENT_TOOL_PROMPT_SNIPPET = "Delegate focused work to child agents; compose multi-child work in one chain or tasks call.";
+export const SUBAGENT_TOOL_PROMPT_SNIPPET = "Launch and manage independent async children by run id. Use workflows for dependent steps.";
+const STRUCTURED_SUBAGENT_TOOL_PROMPT_SNIPPET = "Launch and manage independent async children by run id. Use chains for dependent steps.";
 
 export const COMPACT_SUBAGENT_TOOL_DESCRIPTION = DEFAULT_SUBAGENT_TOOL_DESCRIPTION;
 
