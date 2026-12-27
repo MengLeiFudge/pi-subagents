@@ -1259,14 +1259,15 @@ export function stepTaskSummary(step: { description?: string; label?: string; se
 	return sessionTask === agentName ? undefined : compactTaskText(sessionTask);
 }
 
-function widgetActivity(job: AsyncJobState): string {
+function widgetActivity(job: AsyncJobState, now: number): string {
+	const clock = job.status === "running" ? now : job.updatedAt;
 	const facts: string[] = [];
-	if (job.currentTool && job.currentToolStartedAt !== undefined && job.updatedAt !== undefined) facts.push(`${job.currentTool} ${formatDuration(Math.max(0, job.updatedAt - job.currentToolStartedAt))}`);
+	if (job.currentTool && job.currentToolStartedAt !== undefined && clock !== undefined) facts.push(`${job.currentTool} ${formatDuration(Math.max(0, clock - job.currentToolStartedAt))}`);
 	else if (job.currentTool) facts.push(job.currentTool);
 	if (job.currentPath) facts.push(shortenPath(job.currentPath));
 	if (job.turnCount !== undefined) facts.push(`${job.turnCount} turns`);
 	if (job.toolCount !== undefined) facts.push(`${job.toolCount} tools`);
-	const activity = buildLiveStatusLine(job, job.updatedAt);
+	const activity = buildLiveStatusLine(job, clock);
 	if (activity && facts.length) return `${activity} · ${facts.join(" · ")}`;
 	if (activity) return activity;
 	if (facts.length) return facts.join(" · ");
@@ -2198,7 +2199,7 @@ function widgetStats(job: AsyncJobState, theme: Theme, projection = buildWorkflo
 	if (projection.checklist && !checklistPrimary) parts.push(formatWorkflowChecklistSummary(projection.checklist));
 	if (job.toolCount !== undefined) parts.push(formatToolUseStat(job.toolCount));
 	if (job.totalTokens?.total) parts.push(formatTokenUsage(job.totalTokens, "token"));
-	const end = job.status === "running" && (job.mode === "workflow" || job.parentWorkflowRunId) ? projection.now : job.updatedAt;
+	const end = job.status === "running" ? projection.now : job.updatedAt;
 	if (job.status !== "queued" && job.startedAt !== undefined && end !== undefined) parts.push(formatDuration(Math.max(0, end - job.startedAt)));
 	return statJoin(theme, parts);
 }
@@ -2501,7 +2502,7 @@ function foregroundStyleWidgetDetails(job: AsyncJobState, theme: Theme, expanded
 			...workflowChecklistWidgetLines(checklist, theme, "  ", expanded, frame, { liveWidget: true }),
 			...(lane ? formatLaneProjectionLines(lane, theme, "  ") : []),
 			...hostStepWidgetLines(job, theme, "  "),
-			`  ${theme.fg("dim", `⎿  ${widgetActivity(job)}`)}`,
+			`  ${theme.fg("dim", `⎿  ${widgetActivity(job, projection.now)}`)}`,
 			...formatNestedWidgetLines(job.nestedChildren, theme, width, expanded, job.updatedAt, expanded ? 12 : 6).map((line) => `  ${line}`),
 		];
 	}
@@ -2785,7 +2786,7 @@ function progressiveJobLine(job: AsyncJobState, theme: Theme, width: number, fra
 		const suffix = [stats, bottleneck ? theme.fg(bottleneck.tone, `bottleneck · ${bottleneck.text}`) : undefined].filter((value): value is string => Boolean(value)).join(` ${theme.fg("dim", "·")} `);
 		return truncLine(`  ${widgetStatusGlyph(job, theme, frame)} ${compactWorkflowHeaderLine(job, theme, Math.max(0, width - 4))}${suffix ? ` ${theme.fg("dim", "·")} ${suffix}` : ""}`, width);
 	}
-	const activity = widgetActivity(job);
+	const activity = widgetActivity(job, projection.now);
 	const status = job.status === "complete" ? "done" : job.status;
 	const lane = projectAsyncLane(job, laneStepForJob(job, projection.steps));
 	const laneSummary = lane
@@ -3157,7 +3158,7 @@ function buildWidgetLinesWithProjection(jobs: AsyncJobState[], theme: Theme, wid
 		const details = compactWorkflow
 			? compactWorkflowWidgetBodyLines(job, theme, frame, projection)
 			: [
-				`  ${theme.fg("dim", `⎿  ${widgetActivity(job)}`)}`,
+				`  ${theme.fg("dim", `⎿  ${widgetActivity(job, projection.now)}`)}`,
 				...widgetLaneDetailLines(job, theme, projection),
 				...workflowChecklistWidgetLines(widgetChecklistWithoutMaterializedChildren(projection), theme, "  ", expanded, frame, { includeItemErrors: !expanded || !job.steps?.length, liveWidget: true }),
 				...widgetParallelAgentDetails(job, theme, expanded, width, frame, fullTask),
