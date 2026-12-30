@@ -1,5 +1,5 @@
 {
-  "name": "pi-subagents",
+  "name": "@mengleifudge/pi-subagents",
   "version": "0.90.0",
   "private": true,
   "description": "Pi extension for single-agent delegation and scripted multi-agent workflows",
@@ -26,11 +26,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/nicobailon/pi-subagents.git"
+    "url": "git+https://github.com/MengLeiFudge/pi-subagents.git"
   },
-  "homepage": "https://github.com/nicobailon/pi-subagents#readme",
+  "homepage": "https://github.com/MengLeiFudge/pi-subagents#readme",
   "bugs": {
-    "url": "https://github.com/nicobailon/pi-subagents/issues"
+    "url": "https://github.com/MengLeiFudge/pi-subagents/issues"
   },
   "keywords": [
     "pi-package",
